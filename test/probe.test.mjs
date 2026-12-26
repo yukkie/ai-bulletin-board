@@ -80,6 +80,7 @@ async function login(agent, jwt = ownerJwt) {
   });
   const page = await req("/authorize?" + query, { headers: {"Cf-Access-Jwt-Assertion": jwt} });
   assert.equal(page.status, 200, await page.clone().text());
+  assert.equal(page.headers.get("Referrer-Policy"), "strict-origin");
   const html = await page.text();
   const handle = html.match(/name="handle" value="([^"]+)"/)?.[1];
   assert.ok(handle, html);
@@ -90,6 +91,13 @@ async function login(agent, jwt = ownerJwt) {
     headers: { "Cf-Access-Jwt-Assertion": jwt, Cookie: cookie, Origin: "https://other.example.invalid",
       "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString() });
   assert.equal(rejected.status,403);
+  for (const invalidOrigin of [undefined, "null"]) {
+    const invalid = await req("/authorize", { method: "POST",
+      headers: { "Cf-Access-Jwt-Assertion": jwt, Cookie: cookie,
+        ...(invalidOrigin !== undefined ? { Origin: invalidOrigin } : {}),
+        "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString() });
+    assert.equal(invalid.status, 403);
+  }
   const approved = await req("/authorize", { method: "POST",
     headers: { "Cf-Access-Jwt-Assertion": jwt, Cookie: cookie, Origin: origin,
       "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString() });

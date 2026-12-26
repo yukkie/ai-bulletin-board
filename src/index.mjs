@@ -77,7 +77,9 @@ async function handleConsent(request, env) {
       const consent = await oauth.beginConsent(authRequest);
       consent.headers.set("Content-Type", "text/html; charset=utf-8");
       consent.headers.set("Cache-Control", "no-store");
-      consent.headers.set("Referrer-Policy", "no-referrer");
+      // no-referrer makes HTML form POST Origin null (Fetch Standard).
+      // strict-origin preserves the HTTPS origin without leaking path or query.
+      consent.headers.set("Referrer-Policy", "strict-origin");
       return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Board connectivity test</title><h1>Authorize a test agent</h1>
 <p>Client: ${escaped(details.clientName || authRequest.clientId)} (自己申告名)</p>
