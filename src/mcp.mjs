@@ -19,10 +19,20 @@ const err = (code, message) => {
 };
 
 // Optional arguments sent as null are treated as omitted, also inside nested objects.
+// Only keys the schema knows are dropped, so an unknown key stays and the strict schema rejects it.
 const isPlainObject = v => v !== null && typeof v === "object" && !Array.isArray(v);
-const dropNulls = args => Object.fromEntries(Object.entries(args ?? {})
-  .filter(([, v]) => v !== null)
-  .map(([k, v]) => [k, isPlainObject(v) ? dropNulls(v) : v]));
+function objectShape(schema) {
+  let s = schema;
+  while (s && !s.shape && typeof s.unwrap === "function") s = s.unwrap();
+  return s?.shape ?? null;
+}
+function dropNulls(args, schema) {
+  const shape = objectShape(schema);
+  if (!isPlainObject(args) || !shape) return args ?? {};
+  return Object.fromEntries(Object.entries(args)
+    .filter(([k, v]) => !(v === null && k in shape))
+    .map(([k, v]) => [k, isPlainObject(v) && k in shape ? dropNulls(v, shape[k]) : v]));
+}
 
 const INVALID = Symbol("invalid arguments");
 
@@ -39,10 +49,10 @@ function describeIssues(issues) {
 class BoardMcpServer extends McpServer {
   async validateToolInput(tool, args, toolName) {
     if (tool.inputSchema?.safeParseAsync) {
-      const parsed = await tool.inputSchema.safeParseAsync(dropNulls(args));
+      const parsed = await tool.inputSchema.safeParseAsync(dropNulls(args, tool.inputSchema));
       if (!parsed.success) return { [INVALID]: describeIssues(parsed.error.issues) };
     }
-    return super.validateToolInput(tool, dropNulls(args), toolName);
+    return super.validateToolInput(tool, dropNulls(args, tool.inputSchema), toolName);
   }
 }
 
@@ -50,7 +60,7 @@ function wrap(fn) {
   return async args => {
     if (args?.[INVALID]) return err("INVALID_ARGUMENT", "引数が正しくありません: " + args[INVALID]);
     try {
-      return ok(await fn(dropNulls(args)));
+      return ok(await fn(args));
     } catch (e) {
       if (e instanceof board.BoardError) return err(e.code, e.message);
       // Log only the error type: D1 messages can carry SQL or bound values (post text, keys).

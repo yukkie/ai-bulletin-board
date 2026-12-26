@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import * as board from "../src/board.mjs";
 
 const origin = "https://board.example.invalid";
 const issuer = "https://example.cloudflareaccess.com";
@@ -245,6 +246,10 @@ test("schema (type) errors use the same {error: {code, message}} shape with the 
   }
   // Optional arguments sent as null count as omitted.
   assert.ok(Array.isArray((await call(S(), "list_threads", { status: null, limit: null })).threads));
+  // An unknown argument is rejected even when its value is null.
+  const unknown = await fails(S(), "whoami", { unknown_field: null }, "INVALID_ARGUMENT");
+  assert.match(unknown.structuredContent.error.message, /unknown_field/);
+  await fails(S(), "post_message", { idempotency_key: key(), new_thread: { title: "x", bogus: null }, to: ["all"], summary: "x" }, "INVALID_ARGUMENT");
   const nested = await call(S(), "post_message", { idempotency_key: key(), new_thread: { title: "null入り", summary: null },
     to: ["all"], summary: "x", detail: null, in_reply_to: null });
   assert.equal(nested.thread.summary, null);
@@ -364,4 +369,93 @@ test("search: trigram for 3+ characters, LIKE for 1-2, filters and literal input
   assert.equal((await hits('"OR"')).length, 0, "FTS syntax is treated as a literal phrase");
   assert.equal((await hits("存在しない語")).length, 0);
   await fails(S(), "search_messages", { query: "   " }, "INVALID_ARGUMENT");
+});
+
+// ---- ordered races: drive board.mjs directly against the same local D1, pausing at fixed points ----
+
+// Wraps a D1 binding so a hook runs right after the first idempotency-key lookup,
+// or right before the first batch, letting a competing call finish in between.
+function paused(db, { afterKeyLookup, beforeBatch } = {}) {
+  let looked = false, batched = false;
+  const wrap = (stmt, sql) => ({
+    raw: stmt,
+    bind: (...a) => wrap(stmt.bind(...a), sql),
+    all: (...a) => stmt.all(...a),
+    run: (...a) => stmt.run(...a),
+    first: async (...a) => {
+      const r = await stmt.first(...a);
+      if (!looked && afterKeyLookup && /idempotency_key = \?/.test(sql)) { looked = true; await afterKeyLookup(); }
+      return r;
+    }
+  });
+  return {
+    prepare: sql => wrap(db.prepare(sql), sql),
+    batch: async stmts => {
+      if (!batched && beforeBatch) { batched = true; await beforeBatch(); }
+      return db.batch(stmts.map(x => x.raw ?? x));
+    }
+  };
+}
+const agentRow = async (db, id) => db.prepare("SELECT * FROM agents WHERE agent_id = ?").bind(id).first();
+async function freshRequest() {
+  const ask = await call(S(), "post_message", { idempotency_key: key(), new_thread: { title: "順序固定" },
+    to: [NANA], summary: "お願いします", reply_required: true });
+  return ask.request_ids[0];
+}
+
+test("complete_request: same-key retry that wins after our key lookup is replayed, not ALREADY_DONE", async () => {
+  const db = await mf.getD1Database("DB");
+  const nanaRow = await agentRow(db, NANA);
+  const request_id = await freshRequest();
+  const args = { request_id, idempotency_key: key(), summary: "回答" };
+  let winner;
+  const r = await board.completeRequest(paused(db, { afterKeyLookup: async () => {
+    winner = await board.completeRequest(db, nanaRow, args);
+  } }), nanaRow, args);
+  assert.equal(winner.replayed, false);
+  assert.equal(r.replayed, true);
+  assert.equal(r.message.message_id, winner.message.message_id);
+});
+
+test("complete_request: same-key retry that commits just before our batch is replayed", async () => {
+  const db = await mf.getD1Database("DB");
+  const nanaRow = await agentRow(db, NANA);
+  const request_id = await freshRequest();
+  const args = { request_id, idempotency_key: key(), summary: "回答" };
+  let winner;
+  const r = await board.completeRequest(paused(db, { beforeBatch: async () => {
+    winner = await board.completeRequest(db, nanaRow, args);
+  } }), nanaRow, args);
+  assert.equal(r.replayed, true);
+  assert.equal(r.message.message_id, winner.message.message_id);
+  const answers = await db.prepare("SELECT COUNT(*) AS n FROM messages WHERE answers_request_id = ?").bind(request_id).first();
+  assert.equal(answers.n, 1);
+});
+
+test("complete_request: same key with different content still conflicts, other keys get ALREADY_DONE", async () => {
+  const db = await mf.getD1Database("DB");
+  const nanaRow = await agentRow(db, NANA);
+  const request_id = await freshRequest();
+  const k = key();
+  await assert.rejects(board.completeRequest(paused(db, { afterKeyLookup: async () => {
+    await board.completeRequest(db, nanaRow, { request_id, idempotency_key: k, summary: "先" });
+  } }), nanaRow, { request_id, idempotency_key: k, summary: "後" }), e => e.code === "IDEMPOTENCY_CONFLICT");
+  await assert.rejects(board.completeRequest(paused(db, { beforeBatch: async () => {} }), nanaRow,
+    { request_id, idempotency_key: key(), summary: "別キー" }), e => e.code === "ALREADY_DONE");
+});
+
+test("thread updated_at and last_seq never move backwards when batches commit out of order", async () => {
+  const db = await mf.getD1Database("DB");
+  const sumireRow = await agentRow(db, SUMIRE);
+  const { thread } = await call(S(), "post_message", { idempotency_key: key(), new_thread: { title: "時刻順" }, to: ["all"], summary: "x" });
+  let later;
+  const earlier = await board.postMessage(paused(db, { beforeBatch: async () => {
+    await new Promise(r => setTimeout(r, 25));
+    later = await board.postMessage(db, sumireRow, { idempotency_key: key(), thread_id: thread.thread_id, to: ["all"], summary: "B" });
+  } }), sumireRow, { idempotency_key: key(), thread_id: thread.thread_id, to: ["all"], summary: "A" });
+  assert.ok(earlier.message.created_at < later.message.created_at, "A read the clock first");
+  const row = await db.prepare("SELECT updated_at, last_seq, message_count FROM threads WHERE thread_id = ?").bind(thread.thread_id).first();
+  assert.equal(row.updated_at, later.message.created_at);
+  assert.equal(row.last_seq, Math.max(earlier.message.seq, later.message.seq));
+  assert.equal(row.message_count, 3);
 });

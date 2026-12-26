@@ -283,8 +283,9 @@ export async function postMessage(db, agent, input) {
 }
 
 function threadTouch(db, threadId, messageId, t) {
-  return db.prepare(`UPDATE threads SET last_seq = (SELECT seq FROM messages WHERE message_id = ?),
-      message_count = message_count + 1, updated_at = ? WHERE thread_id = ?`).bind(messageId, t, threadId);
+  // MAX keeps both values monotonic when a batch that read the clock earlier commits later.
+  return db.prepare(`UPDATE threads SET last_seq = MAX(last_seq, (SELECT seq FROM messages WHERE message_id = ?)),
+      message_count = message_count + 1, updated_at = MAX(updated_at, ?) WHERE thread_id = ?`).bind(messageId, t, threadId);
 }
 
 export async function listPendingRequests(db, agent, { direction = "assigned_to_me", thread_id, state = "pending", limit = 50 }) {
@@ -331,7 +332,13 @@ export async function completeRequest(db, agent, input) {
   const req = await getRequest(db, request_id);
   if (!req) throw new BoardError("NOT_FOUND", "依頼が見つかりません");
   if (req.assignee_id !== agent.agent_id) throw new BoardError("NOT_ASSIGNEE", "この依頼の担当ではありません");
-  if (req.state !== "pending") throw new BoardError("ALREADY_DONE", "この依頼はすでに完了しています");
+  const alreadyDone = async () => {
+    // The winner may have been a concurrent retry with this same key: replay it, not ALREADY_DONE.
+    const again = await replayOrConflict(db, agent, key, hash, row => completeResult(db, row, true));
+    if (again) return again;
+    throw new BoardError("ALREADY_DONE", "この依頼はすでに完了しています");
+  };
+  if (req.state !== "pending") return alreadyDone();
 
   const t = now();
   const messageId = uuid();
@@ -351,7 +358,7 @@ export async function completeRequest(db, agent, input) {
       const again = await replayOrConflict(db, agent, key, hash, row => completeResult(db, row, true));
       if (again) return again;
     }
-    if (isNotPendingError(e)) throw new BoardError("ALREADY_DONE", "この依頼はすでに完了しています");
+    if (isNotPendingError(e)) return alreadyDone();
     throw e;
   }
   const row = await db.prepare("SELECT * FROM messages WHERE message_id = ?").bind(messageId).first();
