@@ -30,8 +30,8 @@ function dropNulls(args, schema) {
   const shape = objectShape(schema);
   if (!isPlainObject(args) || !shape) return args ?? {};
   return Object.fromEntries(Object.entries(args)
-    .filter(([k, v]) => !(v === null && k in shape))
-    .map(([k, v]) => [k, isPlainObject(v) && k in shape ? dropNulls(v, shape[k]) : v]));
+    .filter(([k, v]) => !(v === null && Object.hasOwn(shape, k)))
+    .map(([k, v]) => [k, isPlainObject(v) && Object.hasOwn(shape, k) ? dropNulls(v, shape[k]) : v]));
 }
 
 const INVALID = Symbol("invalid arguments");

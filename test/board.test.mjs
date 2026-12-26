@@ -252,6 +252,9 @@ test("schema (type) errors use the same {error: {code, message}} shape with the 
   assert.ok(Array.isArray((await call(S(), "list_threads", { status: null, limit: null })).threads));
   // An unknown argument is rejected even when its value is null.
   const unknown = await fails(S(), "whoami", { unknown_field: null }, "INVALID_ARGUMENT");
+  // Inherited property names are unknown keys too.
+  await fails(S(), "whoami", { toString: null }, "INVALID_ARGUMENT");
+  await fails(S(), "whoami", { constructor: null }, "INVALID_ARGUMENT");
   assert.match(unknown.structuredContent.error.message, /unknown_field/);
   await fails(S(), "post_message", { idempotency_key: key(), new_thread: { title: "x", bogus: null }, to: ["all"], summary: "x" }, "INVALID_ARGUMENT");
   const nested = await call(S(), "post_message", { idempotency_key: key(), new_thread: { title: "null入り", summary: null },
@@ -554,18 +557,12 @@ test("complete_request: different-key winner after key lookup stays ALREADY_DONE
     .bind(NANA, losingKey).first(), null);
 });
 
-test("unknown null arguments named like inherited object properties are still rejected", async () => {
-  // Regression: PR #5 discussion_r5058678358. A prototype property is not an input field.
-  const fields = ["constructor", "toString"];
-  const calls = fields.flatMap(field => [
-    { name: "whoami", args: { [field]: null }, field },
-    { name: "post_message", args: { idempotency_key: key(), new_thread: { title: "未知引数", [field]: null },
-      to: ["all"], summary: "合成テスト" }, field }
-  ]);
-  const results = [];
-  for (const { name, args, field } of calls) {
-    const r = await raw(S(), name, args);
-    results.push({ name, field, code: r.structuredContent?.error?.code ?? "accepted" });
+test("unknown null inherited object property names inside new_thread are rejected", async () => {
+  // Top-level constructor/toString cases are already covered by the schema test above.
+  for (const field of ["constructor", "toString"]) {
+    const r = await fails(S(), "post_message", { idempotency_key: key(),
+      new_thread: { title: "未知引数", [field]: null }, to: ["all"], summary: "合成テスト" },
+      "INVALID_ARGUMENT");
+    assert.match(r.structuredContent.error.message, new RegExp(field));
   }
-  assert.deepEqual(results, calls.map(({ name, field }) => ({ name, field, code: "INVALID_ARGUMENT" })));
 });
