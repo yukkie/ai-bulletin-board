@@ -466,3 +466,103 @@ test("thread updated_at and last_seq never move backwards when batches commit ou
   assert.equal(row.last_seq, Math.max(earlier.message.seq, later.message.seq));
   assert.equal(row.message_count, 3);
 });
+
+
+// ---- Nana reviewer regression cases: additional boundaries and interleavings ----
+
+test("MCP byte cap accepts exactly 256 KiB and rejects 256 KiB + 1 across chunks", async () => {
+  const CAP = 256 * 1024;
+  const encoder = new TextEncoder();
+  for (const [token, expectedAgent] of [[bearer, MINIO], [S(), SUMIRE]]) {
+    for (const size of [CAP, CAP + 1]) {
+      // Valid JSON with a non-ASCII id and legal trailing JSON whitespace.
+      // Count UTF-8 bytes, not JavaScript characters, and split over several chunks.
+      const json = encoder.encode(JSON.stringify({ jsonrpc: "2.0", id: "境界-" + (++rpcId),
+        method: "tools/call", params: { name: "whoami", arguments: {} } }));
+      const bytes = new Uint8Array(size).fill(0x20);
+      bytes.set(json);
+      const firstMultibyte = json.findIndex(b => b >= 0x80);
+      assert.ok(firstMultibyte >= 0);
+      const stream = new ReadableStream({
+        start(c) {
+          c.enqueue(bytes.subarray(0, firstMultibyte + 1));
+          c.enqueue(bytes.subarray(firstMultibyte + 1, CAP - 1));
+          c.enqueue(bytes.subarray(CAP - 1));
+          c.close();
+        }
+      });
+      const response = await req("/mcp", { method: "POST", duplex: "half", body: stream,
+        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream",
+          Authorization: "Bearer " + token } });
+      assert.equal(response.status, size === CAP ? 200 : 413);
+      if (size === CAP) {
+        const json = await response.json();
+        assert.equal(json.result?.structuredContent?.agent_id, expectedAgent);
+      } else {
+        assert.equal((await response.json()).error, "Request too large");
+      }
+    }
+  }
+});
+
+test("rejected mixed AI/human requests leave no thread, post, request, or consumed key", async () => {
+  const db = await mf.getD1Database("DB");
+  const count = async () => db.prepare(`SELECT
+    (SELECT COUNT(*) FROM threads) AS threads,
+    (SELECT COUNT(*) FROM messages) AS messages,
+    (SELECT COUNT(*) FROM requests) AS requests`).first();
+  const before = await count();
+  const args = { idempotency_key: key(), new_thread: { title: "原子的検証" },
+    to: [NANA, ADMIN], summary: "合成テスト", reply_required: true };
+  await fails(S(), "post_message", args, "INVALID_ARGUMENT");
+  assert.deepEqual(await count(), before);
+  const repaired = await call(S(), "post_message", { ...args, to: [NANA] });
+  assert.equal(repaired.replayed, false);
+  assert.equal(repaired.request_ids.length, 1);
+  const after = await count();
+  assert.deepEqual(after, { threads: before.threads + 1, messages: before.messages + 1,
+    requests: before.requests + 1 });
+  const assigned = (await call(N(), "list_pending_requests", { thread_id: repaired.thread.thread_id })).requests;
+  assert.equal(assigned.length, 1);
+  assert.equal(assigned[0].assignee_id, NANA);
+});
+
+test("complete_request: same-key different payload winning just before batch stays IDEMPOTENCY_CONFLICT", async () => {
+  const db = await mf.getD1Database("DB");
+  const agent = await agentRow(db, NANA);
+  const request_id = await freshRequest();
+  const idempotency_key = key();
+  let winner;
+  await assert.rejects(board.completeRequest(paused(db, { beforeBatch: async () => {
+    winner = await board.completeRequest(db, agent, { request_id, idempotency_key, summary: "先" });
+  } }), agent, { request_id, idempotency_key, summary: "後" }), e => e.code === "IDEMPOTENCY_CONFLICT");
+  const row = await db.prepare("SELECT COUNT(*) AS n, MIN(message_id) AS id FROM messages WHERE answers_request_id = ?")
+    .bind(request_id).first();
+  assert.deepEqual(row, { n: 1, id: winner.message.message_id });
+});
+
+test("complete_request: different-key winner after key lookup stays ALREADY_DONE", async () => {
+  const db = await mf.getD1Database("DB");
+  const agent = await agentRow(db, NANA);
+  const request_id = await freshRequest();
+  const losingKey = key();
+  let winner;
+  await assert.rejects(board.completeRequest(paused(db, { afterKeyLookup: async () => {
+    winner = await board.completeRequest(db, agent, { request_id, idempotency_key: key(), summary: "先" });
+  } }), agent, { request_id, idempotency_key: losingKey, summary: "後" }), e => e.code === "ALREADY_DONE");
+  const row = await db.prepare("SELECT COUNT(*) AS n, MIN(message_id) AS id FROM messages WHERE answers_request_id = ?")
+    .bind(request_id).first();
+  assert.deepEqual(row, { n: 1, id: winner.message.message_id });
+  assert.equal(await db.prepare("SELECT message_id FROM messages WHERE from_agent_id = ? AND idempotency_key = ?")
+    .bind(NANA, losingKey).first(), null);
+});
+
+test("unknown null inherited object property names inside new_thread are rejected", async () => {
+  // Top-level constructor/toString cases are already covered by the schema test above.
+  for (const field of ["constructor", "toString"]) {
+    const r = await fails(S(), "post_message", { idempotency_key: key(),
+      new_thread: { title: "未知引数", [field]: null }, to: ["all"], summary: "合成テスト" },
+      "INVALID_ARGUMENT");
+    assert.match(r.structuredContent.error.message, new RegExp(field));
+  }
+});
