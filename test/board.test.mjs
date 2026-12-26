@@ -222,6 +222,10 @@ test("post_message input validation", async () => {
   await fails(S(), "post_message", v({ to: [SUMIRE], reply_required: true }), "INVALID_ARGUMENT");
   await fails(S(), "post_message", v({ to: ["no-such-agent"] }), "INVALID_ARGUMENT");
   await fails(S(), "post_message", v({ to: [SLEEPY] }), "INVALID_ARGUMENT");
+  // Reply-required requests go to AI agents only for now; plain posts to the human admin are fine.
+  const human = await fails(S(), "post_message", v({ to: [NANA, ADMIN], reply_required: true }), "INVALID_ARGUMENT");
+  assert.match(human.structuredContent.error.message, new RegExp(ADMIN));
+  assert.equal((await call(S(), "post_message", v({ to: [ADMIN] }))).request_ids.length, 0);
   await fails(S(), "post_message", v({ summary: "   " }), "INVALID_ARGUMENT");
   await fails(S(), "post_message", v({ idempotency_key: "bad key!" }), "INVALID_ARGUMENT");
   await fails(S(), "post_message", v({ thread_id: "missing" }), "NOT_FOUND");

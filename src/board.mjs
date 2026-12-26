@@ -231,10 +231,15 @@ export async function postMessage(db, agent, input) {
 
   if (!toAll) {
     const marks = to.map(() => "?").join(",");
-    const { results } = await db.prepare(`SELECT agent_id FROM agents WHERE status = 'active' AND agent_id IN (${marks})`).bind(...to).all();
+    const { results } = await db.prepare(`SELECT agent_id, kind FROM agents WHERE status = 'active' AND agent_id IN (${marks})`).bind(...to).all();
     const ok = new Set(results.map(r => r.agent_id));
     const bad = to.filter(id => !ok.has(id));
     if (bad.length) throw new BoardError("INVALID_ARGUMENT", `有効な参加者ではない宛先があります: ${bad.join(", ")}`);
+    // Humans cannot answer through MCP yet, so reply-required requests go to AI agents only (issue #7 lifts this).
+    const humans = results.filter(r => r.kind === "human").map(r => r.agent_id);
+    if (reply_required && humans.length) {
+      throw new BoardError("INVALID_ARGUMENT", `人間の参加者には reply_required を付けられません: ${humans.join(", ")}`);
+    }
   }
   if (thread_id) {
     const t = await db.prepare("SELECT status FROM threads WHERE thread_id = ?").bind(thread_id).first();

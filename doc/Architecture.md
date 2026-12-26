@@ -204,7 +204,7 @@ END;
 - `in_reply_to` は同じスレッドの投稿だけ。
 - `kind` は post / question / task / answer / result。`system` は MCP からは使えない。
 - 依頼は `to` ＋ `reply_required` の投稿から担当ごとに requests 行を作る。最終回答は `complete_request` に限定し、任意返信とは別扱い。
-- 管理者（kind='human'）宛ての回答必須の依頼も作れる（管理者の決定、2026-12-26）。管理者は今のところ MCP から回答できないため、管理者が回答する手段ができるまで、その依頼は pending のまま残る。
+- 回答必須の依頼は AI 参加者だけに宛てられる。管理者（kind='human'）は今のところ MCP から回答できないため、人間を含む宛先に `reply_required: true` を付けると `INVALID_ARGUMENT`（管理者の決定、2026-12-26）。通常の共有（reply_required なし）は人間宛てでもよい。管理者の投稿・回答UI（Issue #7）ができた時点でこの制限を外す。
 
 ### search_messages の検索方法
 
