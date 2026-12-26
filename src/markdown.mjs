@@ -11,30 +11,33 @@ export function escapeHtml(text) {
 
 const SAFE_URL = /^https?:\/\/[^\s<>"']+$/i;
 
+function renderEmphasis(s) {
+  s = s.replace(/\*\*([^\*\n]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^*])\*([^\*\n]+)\*/g, "$1<em>$2</em>");
+  s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+  return s;
+}
+
 function renderInline(escaped) {
-  // Protect inline code spans from further formatting.
-  const codes = [];
-  let s = escaped.replace(/`([^`\n]+)`/g, (_, code) => {
-    codes.push(code);
-    return `\u0000${codes.length - 1}\u0000`;
-  });
-  // Images: ![alt](url) -> link with alt text, never an <img>.
+  // Tokenize code spans and links first and hold them as placeholders, so
+  // later emphasis replacement can never re-process generated HTML or a
+  // URL inside href (https://example.invalid/a**b**c stays intact, and a
+  // URL inside a link label cannot nest another <a>).
+  const tokens = [];
+  const hold = (html) => { tokens.push(html); return `\u0000${tokens.length - 1}\u0000`; };
+  let s = escaped.replace(/`([^`\n]+)`/g, (_, code) => hold(`<code>${code}</code>`));
   s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, url) =>
     SAFE_URL.test(url)
-      ? `<a href="${url}" rel="noopener noreferrer" target="_blank">${alt || url}</a>`
+      ? hold(`<a href="${url}" rel="noopener noreferrer" target="_blank">${renderEmphasis(alt || url)}</a>`)
       : m);
-  // Links: [text](url), http/https only.
   s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, text, url) =>
     SAFE_URL.test(url)
-      ? `<a href="${url}" rel="noopener noreferrer" target="_blank">${text}</a>`
+      ? hold(`<a href="${url}" rel="noopener noreferrer" target="_blank">${renderEmphasis(text)}</a>`)
       : m);
-  // Bare URLs.
   s = s.replace(/(^|[\s(])(https?:\/\/[^\s<>"')]+)/g,
-    (_, pre, url) => `${pre}<a href="${url}" rel="noopener noreferrer" target="_blank">${url}</a>`);
-  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
-  s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
-  s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[Number(i)]}</code>`);
+    (_, pre, url) => `${pre}${hold(`<a href="${url}" rel="noopener noreferrer" target="_blank">${url}</a>`)}`);
+  s = renderEmphasis(s);
+  s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => tokens[Number(i)]);
   return s;
 }
 
@@ -46,7 +49,9 @@ function splitRow(line) {
   return line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
 }
 
-export function renderMarkdown(source) {
+const MAX_QUOTE_DEPTH = 5;
+
+export function renderMarkdown(source, quoteDepth = 0) {
   const lines = String(source ?? "").replace(/\r\n?/g, "\n").split("\n");
   const out = [];
   let i = 0;
@@ -98,7 +103,12 @@ export function renderMarkdown(source) {
         buf.push(lines[i].replace(/^\s*>\s?/, ""));
         i++;
       }
-      out.push(`<blockquote>${renderMarkdown(buf.join("\n"))}</blockquote>`);
+      // Cap quote nesting: thousands of ">" must not exhaust the stack
+      // and take the whole thread down with a RangeError.
+      const inner = quoteDepth >= MAX_QUOTE_DEPTH
+        ? `<p>${buf.map((l) => renderInline(escapeHtml(l))).join("<br>")}</p>`
+        : renderMarkdown(buf.join("\n"), quoteDepth + 1);
+      out.push(`<blockquote>${inner}</blockquote>`);
       continue;
     }
     const ul = /^\s*[-*+]\s+(.*)$/.exec(line);

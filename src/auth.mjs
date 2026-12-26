@@ -5,10 +5,10 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 
 const jwksCache = new Map();
 
-export async function verifyAccessUser(request, env) {
+export async function verifyAccessUser(request, env, audience = env.ACCESS_AUD) {
   const issuer = env.ACCESS_TEAM_DOMAIN;
   if (!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(issuer || "") ||
-      !env.ACCESS_AUD || !env.ACCESS_ALLOWED_EMAIL) return null;
+      !audience || !env.ACCESS_ALLOWED_EMAIL) return null;
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
   if (!token) return null;
   try {
@@ -18,7 +18,7 @@ export async function verifyAccessUser(request, env) {
       jwksCache.set(issuer, keys);
     }
     const { payload } = await jwtVerify(token, keys, {
-      issuer, audience: env.ACCESS_AUD, algorithms: ["RS256"],
+      issuer, audience, algorithms: ["RS256"],
       requiredClaims: ["sub", "exp", "iat", "email"],
     });
     if (payload.email !== env.ACCESS_ALLOWED_EMAIL || typeof payload.sub !== "string") return null;

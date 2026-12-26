@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { renderMarkdown, escapeHtml } from "../src/markdown.mjs";
-import { buildTree, formatJst, indentPx, sortThreads, isViewerPath } from "../src/viewer.mjs";
+import { buildTree, formatJst, indentPx, sortThreads, isViewerPath, reconstructedMarkdownOf } from "../src/viewer.mjs";
 
 // ---------- Markdown safety ----------
 
@@ -143,4 +143,37 @@ test("isViewerPath matches only viewer routes", () => {
   for (const p of ["/mcp", "/authorize", "/oauth/token", "/threads", "/threads/a/b", "/api"]) {
     assert.ok(!isViewerPath(p), p);
   }
+});
+
+// ---------- review fixes (Nana / Sumire) ----------
+
+test("markdown: emphasis inside link URL does not break href", () => {
+  const html = renderMarkdown("[ref](https://example.invalid/a**b**c)");
+  assert.ok(html.includes('href="https://example.invalid/a**b**c"'));
+  assert.ok(!html.includes("<strong>"));
+});
+
+test("markdown: URL inside link label does not nest anchors", () => {
+  const html = renderMarkdown("[ref https://example.invalid/a](https://example.invalid/b)");
+  assert.equal((html.match(/<a /g) || []).length, 1);
+  assert.ok(html.includes('href="https://example.invalid/b"'));
+});
+
+test("markdown: deeply nested quotes do not exhaust the stack", () => {
+  const html = renderMarkdown(">".repeat(20000) + " x");
+  assert.ok(html.includes("x"));
+  assert.ok((html.match(/<blockquote>/g) || []).length <= 6);
+});
+
+test("isViewerPath includes markdown export route", () => {
+  assert.ok(isViewerPath("/threads/abc/export.md"));
+  assert.ok(!isViewerPath("/threads/abc/export.md/extra"));
+});
+
+test("reconstructedMarkdownOf labels summary/detail with headings", () => {
+  assert.equal(
+    reconstructedMarkdownOf({ summary: "S", detail: "D", legacy_body: null }),
+    "## Summary\n\nS\n\n## Detail\n\nD");
+  assert.equal(
+    reconstructedMarkdownOf({ summary: null, detail: null, legacy_body: "old" }), "old");
 });

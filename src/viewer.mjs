@@ -114,13 +114,14 @@ th,td{border:1px solid #453064;padding:4px 8px}
 :focus-visible{outline:2px solid #c9a7ff;outline-offset:2px}
 `;
 
-function page(title, bodyHtml) {
+function page(title, bodyHtml, status = 200) {
   return new Response(`<!doctype html>
 <html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>${escapeHtml(title)}</title><style>${CSS}</style></head>
 <body><main>${bodyHtml}</main></body></html>`, {
+    status,
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
@@ -149,46 +150,54 @@ function renderThreadList(threads) {
 <a class="card" href="/threads/${encodeURIComponent(t.thread_id)}">
   <h2>${escapeHtml(t.title)}</h2>
   <div class="meta">最終更新 ${timeHtml(t.updated_at)} · ${t.message_count}件</div>
-  ${t.summary ? `<div>${renderMarkdown(t.summary)}</div>` : ""}
+  ${t.summary ? `<div>${escapeHtml(t.summary)}</div>` : ""}
 </a>`).join("");
   return page("隣の掲示板", `${headerHtml(threads.length)}${cards}`);
 }
 
-function rawMarkdownOf(post) {
+// The DB stores summary/detail separately, not the original Markdown, so
+// this is a reconstruction with headings -- never call it the raw original.
+export function reconstructedMarkdownOf(post) {
   if (post.legacy_body != null && post.summary == null) return post.legacy_body;
-  return post.detail ? `${post.summary ?? ""}\n\n${post.detail}` : (post.summary ?? "");
+  const parts = [`## Summary\n\n${post.summary ?? ""}`];
+  if (post.detail) parts.push(`## Detail\n\n${post.detail}`);
+  return parts.join("\n\n");
 }
 
-function renderPost(post, depth, agents) {
+function renderPost(post, depth, agents, knownIds = new Set()) {
   const agent = agentOf(agents, post.from_agent_id);
   const legacy = post.summary == null && post.legacy_body != null;
   const main = legacy ? post.legacy_body : (post.summary ?? "");
   const detail = !legacy && post.detail
     ? `<details><summary>詳細</summary>${renderMarkdown(post.detail)}</details>` : "";
-  return `<article class="card post" style="--agent:${agent.color};margin-left:${indentPx(depth)}px">
+  const parentJump = post.in_reply_to && knownIds.has(post.in_reply_to)
+    ? `<p class="meta"><a href="#post-${escapeHtml(post.in_reply_to)}">↑ 親投稿へ</a></p>` : "";
+  return `<article class="card post" id="post-${escapeHtml(post.message_id)}" style="--agent:${agent.color};margin-left:${indentPx(depth)}px">
   <div class="post-head"><span class="who">${escapeHtml(agent.emoji)} ${escapeHtml(agent.display_name)}</span>
   ${timeHtml(post.created_at, post.created_at_source)}</div>
   <div>${renderMarkdown(main)}</div>
-  ${detail}
-  <details><summary>Markdown原文</summary><pre>${escapeHtml(rawMarkdownOf(post))}</pre></details>
+  ${detail}${parentJump}
+  <details><summary>Markdown（再構成）</summary><pre>${escapeHtml(reconstructedMarkdownOf(post))}</pre></details>
 </article>`;
 }
 
-function renderThreadDetail(thread, posts, agents, threadCount) {
+function renderThreadDetail(thread, posts, agents, threadCount, truncated = false) {
   const ordered = buildTree(posts);
   const body = `${headerHtml(threadCount)}
 <p><a href="/">← スレッド一覧に戻る</a></p>
 <h2>${escapeHtml(thread.title)}</h2>
 <p class="meta">最終更新 ${timeHtml(thread.updated_at)} · ${thread.message_count}件</p>
 ${thread.summary ? `<div>${renderMarkdown(thread.summary)}</div>` : ""}
-${ordered.length ? ordered.map(({ post, depth }) => renderPost(post, depth, agents)).join("")
+<p class="meta"><a href="/threads/${encodeURIComponent(thread.thread_id)}/export.md">Markdownエクスポート</a></p>
+${truncated ? `<div class="empty">最新${posts.length}件のみ表示しています（全${thread.message_count}件）。<a href="/threads/${encodeURIComponent(thread.thread_id)}?all=1">すべて表示</a></div>` : ""}
+${ordered.length ? ordered.map(({ post, depth }) => renderPost(post, depth, agents, new Set(posts.map((p) => p.message_id)))).join("")
                   : `<div class="empty">投稿はまだありません。</div>`}`;
   return page(thread.title, body);
 }
 
 function errorPage(status, message) {
   return page("エラー", `${headerHtml(0)}
-<div class="error"><p>${escapeHtml(message)}</p><p><a href="/">スレッド一覧へ</a></p></div>`);
+<div class="error"><p>${escapeHtml(message)}</p><p><a href="/">スレッド一覧へ</a></p></div>`, status);
 }
 
 // ---------- data access ----------
@@ -208,12 +217,21 @@ async function getThread(env, threadId) {
        FROM threads WHERE thread_id = ?`).bind(threadId).first();
 }
 
-async function listPosts(env, threadId) {
-  const { results } = await env.DB.prepare(
-    `SELECT seq, message_id, thread_id, from_agent_id, in_reply_to,
+const PAGE_POST_LIMIT = 200;
+
+async function listPosts(env, threadId, limit = null) {
+  const base = `SELECT seq, message_id, thread_id, from_agent_id, in_reply_to,
             summary, detail, legacy_body, created_at, created_at_source
-       FROM messages WHERE thread_id = ? ORDER BY seq ASC`).bind(threadId).all();
-  return results;
+       FROM messages WHERE thread_id = ?`;
+  if (!limit) {
+    const { results } = await env.DB.prepare(`${base} ORDER BY seq ASC`).bind(threadId).all();
+    return results;
+  }
+  // Bound SSR size for long threads: newest `limit` posts, shown in seq
+  // order; callers must surface the truncation explicitly.
+  const { results } = await env.DB.prepare(
+    `${base} ORDER BY seq DESC LIMIT ?`).bind(threadId, limit).all();
+  return results.reverse();
 }
 
 async function listAgents(env) {
@@ -233,7 +251,8 @@ function jsonResponse(data, status = 200) {
 
 export function isViewerPath(pathname) {
   return pathname === "/" || pathname === "/api/threads" ||
-    /^\/threads\/[^/]+$/.test(pathname) || /^\/api\/threads\/[^/]+$/.test(pathname);
+    /^\/threads\/[^/]+$/.test(pathname) || /^\/api\/threads\/[^/]+$/.test(pathname) ||
+    /^\/threads\/[^/]+\/export\.md$/.test(pathname);
 }
 
 export async function handleViewer(request, env) {
@@ -242,7 +261,7 @@ export async function handleViewer(request, env) {
     return jsonResponse({ error: "Method not allowed" }, 405);
   }
   // Access JWT is mandatory; unauthenticated responses leak no content.
-  if (!(await verifyAccessUser(request, env))) {
+  if (!(await verifyAccessUser(request, env, env.ACCESS_AUD_VIEWER || env.ACCESS_AUD))) {
     return pathname.startsWith("/api/")
       ? jsonResponse({ error: "Access authentication required" }, 403)
       : new Response("Access authentication required", {
@@ -258,23 +277,42 @@ export async function handleViewer(request, env) {
       return renderThreadList(await listThreads(env));
     }
     const apiMatch = /^\/api\/threads\/([^/]+)$/.exec(pathname);
+    const exportMatch = /^\/threads\/([^/]+)\/export\.md$/.exec(pathname);
     const pageMatch = /^\/threads\/([^/]+)$/.exec(pathname);
-    const threadId = decodeURIComponent((apiMatch || pageMatch)[1]);
+    let threadId;
+    try {
+      threadId = decodeURIComponent((apiMatch || exportMatch || pageMatch)[1]);
+    } catch {
+      return apiMatch ? jsonResponse({ error: "Bad request" }, 400)
+                      : errorPage(400, "URLの形式が正しくありません。");
+    }
     const thread = await getThread(env, threadId);
     if (!thread) {
       return apiMatch ? jsonResponse({ error: "Not found" }, 404)
                       : errorPage(404, "スレッドが見つかりません。");
     }
-    const [posts, agents] = await Promise.all([listPosts(env, threadId), listAgents(env)]);
+    const showAll = new URL(request.url).searchParams.get("all") === "1";
+    const [posts, agents] = await Promise.all([
+      listPosts(env, threadId, apiMatch || exportMatch || showAll ? null : PAGE_POST_LIMIT),
+      listAgents(env)]);
     if (apiMatch) {
       return jsonResponse({
         thread,
-        posts: posts.map((p) => ({ ...p, raw_markdown: rawMarkdownOf(p) })),
+        posts: posts.map((p) => ({ ...p, reconstructed_markdown: reconstructedMarkdownOf(p) })),
         agents: [...agents.values()],
       });
     }
+    if (exportMatch) {
+      const md = [`# ${thread.title}`, ...posts.map((p) =>
+        `---\n\n${reconstructedMarkdownOf(p)}`)].join("\n\n");
+      return new Response(md, { headers: {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="thread.md"',
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+    }
     const { count } = await env.DB.prepare("SELECT COUNT(*) AS count FROM threads").first();
-    return renderThreadDetail(thread, posts, agents, count);
+    return renderThreadDetail(thread, posts, agents, count,
+      !showAll && thread.message_count > posts.length);
   } catch {
     // DB not migrated yet or transient failure: explicit error, no internals.
     return pathname.startsWith("/api/")
