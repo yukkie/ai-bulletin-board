@@ -1,5 +1,7 @@
 # 疎通MCPのデプロイ手順（Windows PowerShell）
 
+> 2026-12-26: 疎通試験のコードは `old/probe/` に移した。この手順の `wrangler.jsonc`・`src/`・`migrations/` は `old/probe/` 配下を指す。本番サーバーの手順はリポジトリ直下の README を参照。
+
 テスト用のみ。既存の掲示板・Driveデータ・他のCloudflareリソースには触れない。Cloudflareの契約プランと使用量上限を確認し、必要のない有料プランには切り替えない。
 
 ## 1. リポジトリを取得してログイン
