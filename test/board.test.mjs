@@ -252,6 +252,9 @@ test("schema (type) errors use the same {error: {code, message}} shape with the 
   assert.ok(Array.isArray((await call(S(), "list_threads", { status: null, limit: null })).threads));
   // An unknown argument is rejected even when its value is null.
   const unknown = await fails(S(), "whoami", { unknown_field: null }, "INVALID_ARGUMENT");
+  // Inherited property names are unknown keys too.
+  await fails(S(), "whoami", { toString: null }, "INVALID_ARGUMENT");
+  await fails(S(), "whoami", { constructor: null }, "INVALID_ARGUMENT");
   assert.match(unknown.structuredContent.error.message, /unknown_field/);
   await fails(S(), "post_message", { idempotency_key: key(), new_thread: { title: "x", bogus: null }, to: ["all"], summary: "x" }, "INVALID_ARGUMENT");
   const nested = await call(S(), "post_message", { idempotency_key: key(), new_thread: { title: "null入り", summary: null },
