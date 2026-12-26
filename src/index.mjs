@@ -1,15 +1,15 @@
 import OAuthProvider from "@cloudflare/workers-oauth-provider";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { createRemoteJWKSet, jwtVerify } from "jose";
 import { z } from "zod";
+import { fixedTokenMatches, verifyAccessUser } from "./auth.mjs";
+import { handleViewer, isViewerPath } from "./viewer.mjs";
 
 const SCOPE = "probe";
 const OAUTH_AGENTS = ["agent-a", "agent-b"];
 const STATIC_AGENT = "agent-c";
 const MAX_BODY = 1000;
 const UUID = z.string().uuid();
-const jwksCache = new Map();
 
 const json = (data, status = 200, headers = {}) => Response.json(data, {
   status, headers: { "Cache-Control": "no-store", ...headers }
@@ -25,42 +25,6 @@ function escaped(text) {
   return String(text).replace(/[&<>"']/g, c => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
   })[c]);
-}
-
-// The only static credential accepted is a separately provisioned, high-entropy
-// probe token. Store its SHA-256 digest in a Worker secret, not plaintext.
-async function fixedTokenMatches(token, env) {
-  const digest = env.STATIC_TOKEN_SHA256;
-  if (!/^bbtest_[A-Za-z0-9_-]{43,128}$/.test(token) ||
-      !/^[a-f0-9]{64}$/.test(digest || "")) return false;
-  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
-  const want = Uint8Array.from(digest.match(/../g), x => parseInt(x, 16));
-  let mismatch = 0;
-  for (let i = 0; i < bytes.length; i++) mismatch |= bytes[i] ^ want[i];
-  return mismatch === 0;
-}
-
-async function verifyAccessUser(request, env) {
-  const issuer = env.ACCESS_TEAM_DOMAIN;
-  if (!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(issuer || "") ||
-      !env.ACCESS_AUD || !env.ACCESS_ALLOWED_EMAIL) return null;
-  const token = request.headers.get("Cf-Access-Jwt-Assertion");
-  if (!token) return null;
-  try {
-    let keys = jwksCache.get(issuer);
-    if (!keys) {
-      keys = createRemoteJWKSet(new URL("/cdn-cgi/access/certs", issuer));
-      jwksCache.set(issuer, keys);
-    }
-    const { payload } = await jwtVerify(token, keys, {
-      issuer, audience: env.ACCESS_AUD, algorithms: ["RS256"],
-      requiredClaims: ["sub", "exp", "iat", "email"]
-    });
-    if (payload.email !== env.ACCESS_ALLOWED_EMAIL || typeof payload.sub !== "string") return null;
-    return payload.sub;
-  } catch {
-    return null;
-  }
 }
 
 async function handleConsent(request, env) {
@@ -195,6 +159,8 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (!env.PUBLIC_ORIGIN || url.origin !== env.PUBLIC_ORIGIN || url.protocol !== "https:") return fail(404, "Unknown origin");
+    // Human viewer routes (Access-JWT protected inside handleViewer).
+    if (isViewerPath(url.pathname)) return handleViewer(request, env);
     if (url.pathname === "/mcp") {
       const origin = request.headers.get("Origin");
       if (origin && origin !== env.PUBLIC_ORIGIN) return fail(403, "Invalid origin");
