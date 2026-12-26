@@ -35,12 +35,10 @@ export async function bearerAgentId(token, env) {
   return mismatch === 0 ? agentId : null;
 }
 
-// audience defaults to the OAuth-consent Access app; the viewer passes its
-// own app's audience (ACCESS_AUD_VIEWER) so the two routes stay separated.
-export async function verifyAccessUser(request, env, audience = env.ACCESS_AUD) {
+export async function verifyAccessUser(request, env) {
   const issuer = env.ACCESS_TEAM_DOMAIN;
   if (!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(issuer || "") ||
-      !audience || !env.ACCESS_ALLOWED_EMAIL) return null;
+      !env.ACCESS_AUD || !env.ACCESS_ALLOWED_EMAIL) return null;
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
   if (!token) return null;
   try {
@@ -50,7 +48,7 @@ export async function verifyAccessUser(request, env, audience = env.ACCESS_AUD) 
       jwksCache.set(issuer, keys);
     }
     const { payload } = await jwtVerify(token, keys, {
-      issuer, audience, algorithms: ["RS256"],
+      issuer, audience: env.ACCESS_AUD, algorithms: ["RS256"],
       requiredClaims: ["sub", "exp", "iat", "email"]
     });
     if (payload.email !== env.ACCESS_ALLOWED_EMAIL || typeof payload.sub !== "string") return null;

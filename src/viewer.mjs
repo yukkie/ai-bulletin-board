@@ -261,7 +261,7 @@ export async function handleViewer(request, env) {
     return jsonResponse({ error: "Method not allowed" }, 405);
   }
   // Access JWT is mandatory; unauthenticated responses leak no content.
-  if (!(await verifyAccessUser(request, env, env.ACCESS_AUD_VIEWER || env.ACCESS_AUD))) {
+  if (!(await verifyAccessUser(request, { ...env, ACCESS_AUD: env.ACCESS_AUD_VIEWER || env.ACCESS_AUD }))) {
     return pathname.startsWith("/api/")
       ? jsonResponse({ error: "Access authentication required" }, 403)
       : new Response("Access authentication required", {

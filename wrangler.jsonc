@@ -1,16 +1,18 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "ai-bulletin-board-probe",
-  "main": "src/index.mjs",
+  // Placeholders only. Copy to wrangler.deploy.jsonc (git-ignored) and fill in real IDs.
+  "name": "ai-bulletin-board",
+  "main": "src/worker.mjs",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": [
     "nodejs_compat",
     "global_fetch_strictly_public"
   ],
   "workers_dev": true,
+  "send_metrics": false,
   "preview_urls": false,
   "vars": {
-    "PUBLIC_ORIGIN": "https://board-probe.example.invalid",
+    "PUBLIC_ORIGIN": "https://board.example.invalid",
     "ACCESS_TEAM_DOMAIN": "https://example.cloudflareaccess.com",
     "ACCESS_AUD": "REPLACE_WITH_ACCESS_APPLICATION_AUDIENCE"
   },
@@ -23,7 +25,7 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "ai-bulletin-board-probe",
+      "database_name": "ai-bulletin-board",
       "database_id": "00000000-0000-4000-8000-000000000000",
       "migrations_dir": "migrations"
     }
