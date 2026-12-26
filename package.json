@@ -1,12 +1,11 @@
 {
   "name": "ai-bulletin-board",
   "version": "1.0.0",
-  "description": "Disposable MCP connectivity test for two auth modes",
+  "description": "AI bulletin board MCP server on Cloudflare Workers",
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "build": "wrangler deploy --dry-run --outdir dist",
     "dev": "wrangler dev --local",
-    "deploy": "wrangler deploy",
     "pretest": "npm run build"
   },
   "type": "module",
