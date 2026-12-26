@@ -83,11 +83,6 @@ async function shapeMessages(db, rows) {
   return rows.map(r => shapeMessage(r, ids.get(r.message_id)));
 }
 
-async function getMessage(db, where, ...binds) {
-  const row = await db.prepare(`SELECT * FROM messages WHERE ${where}`).bind(...binds).first();
-  return row ? (await shapeMessages(db, [row]))[0] : null;
-}
-
 async function threadView(db, agentId, threadId) {
   const row = await db.prepare(`
     SELECT t.*, COALESCE(c.last_read_seq, 0) AS my_last_read_seq,

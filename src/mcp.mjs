@@ -18,8 +18,11 @@ const err = (code, message) => {
   return { isError: true, content: [{ type: "text", text: JSON.stringify({ error }) }], structuredContent: { error } };
 };
 
-// Optional arguments sent as null are treated as omitted.
-const dropNulls = args => Object.fromEntries(Object.entries(args ?? {}).filter(([, v]) => v !== null));
+// Optional arguments sent as null are treated as omitted, also inside nested objects.
+const isPlainObject = v => v !== null && typeof v === "object" && !Array.isArray(v);
+const dropNulls = args => Object.fromEntries(Object.entries(args ?? {})
+  .filter(([, v]) => v !== null)
+  .map(([k, v]) => [k, isPlainObject(v) ? dropNulls(v) : v]));
 
 const INVALID = Symbol("invalid arguments");
 
@@ -50,7 +53,8 @@ function wrap(fn) {
       return ok(await fn(dropNulls(args)));
     } catch (e) {
       if (e instanceof board.BoardError) return err(e.code, e.message);
-      console.error("tool failure", e);
+      // Log only the error type: D1 messages can carry SQL or bound values (post text, keys).
+      console.error("tool failure", e?.name ?? typeof e);
       return err("INTERNAL", "サーバー内部のエラーです。時間をおいて同じ内容（同じ冪等キー）で再試行してください");
     }
   };
@@ -133,10 +137,36 @@ export function buildServer(env, agent) {
   return server;
 }
 
+const tooLarge = () => Response.json({ error: "Request too large" }, { status: 413 });
+
+// Reads the body with a hard cap, so the limit also holds without Content-Length (chunked).
+async function readCapped(request) {
+  if (!request.body) return new Uint8Array();
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_REQUEST_BYTES) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const c of chunks) { bytes.set(c, offset); offset += c.byteLength; }
+  return bytes;
+}
+
 export async function serveMcp(request, env, agent) {
   if (request.method === "POST") {
-    const declared = Number(request.headers.get("Content-Length") ?? 0);
-    if (declared > MAX_REQUEST_BYTES) return Response.json({ error: "Request too large" }, { status: 413 });
+    if (Number(request.headers.get("Content-Length") ?? 0) > MAX_REQUEST_BYTES) return tooLarge();
+    const body = await readCapped(request);
+    if (!body) return tooLarge();
+    request = new Request(request, { body });
   }
   const server = buildServer(env, agent);
   const transport = new WebStandardStreamableHTTPServerTransport({

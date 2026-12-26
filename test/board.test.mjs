@@ -245,6 +245,19 @@ test("schema (type) errors use the same {error: {code, message}} shape with the 
   }
   // Optional arguments sent as null count as omitted.
   assert.ok(Array.isArray((await call(S(), "list_threads", { status: null, limit: null })).threads));
+  const nested = await call(S(), "post_message", { idempotency_key: key(), new_thread: { title: "null入り", summary: null },
+    to: ["all"], summary: "x", detail: null, in_reply_to: null });
+  assert.equal(nested.thread.summary, null);
+});
+
+test("request body is capped even without Content-Length", async () => {
+  const big = JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "tools/list", params: { pad: "x".repeat(300000) } });
+  const stream = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(big)); c.close(); } });
+  const r = await mf.dispatchFetch(origin + "/mcp", { method: "POST", body: stream, duplex: "half",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: "Bearer " + bearer } });
+  assert.equal(r.status, 413);
+  // A normal-sized request still works through the re-built request.
+  assert.equal((await call(bearer, "whoami")).agent_id, MINIO);
 });
 
 test("limits are enforced before writing, with field and overage", async () => {
