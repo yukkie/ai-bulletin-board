@@ -21,21 +21,44 @@ const err = (code, message) => {
 // Optional arguments sent as null are treated as omitted.
 const dropNulls = args => Object.fromEntries(Object.entries(args ?? {}).filter(([, v]) => v !== null));
 
+const INVALID = Symbol("invalid arguments");
+
+function describeIssues(issues) {
+  return issues.map(i => {
+    const field = i.path?.length ? i.path.join(".") : "(引数全体)";
+    if (i.code === "unrecognized_keys") return `${field}: 不明な引数 ${i.keys.join(", ")}`;
+    return `${field}: ${i.message}`;
+  }).join("; ");
+}
+
+// Type and enum errors from the input schema are returned in the same
+// {error: {code, message}} shape as every other tool error, instead of the SDK's plain text.
+class BoardMcpServer extends McpServer {
+  async validateToolInput(tool, args, toolName) {
+    if (tool.inputSchema?.safeParseAsync) {
+      const parsed = await tool.inputSchema.safeParseAsync(dropNulls(args));
+      if (!parsed.success) return { [INVALID]: describeIssues(parsed.error.issues) };
+    }
+    return super.validateToolInput(tool, dropNulls(args), toolName);
+  }
+}
+
 function wrap(fn) {
   return async args => {
+    if (args?.[INVALID]) return err("INVALID_ARGUMENT", "引数が正しくありません: " + args[INVALID]);
     try {
       return ok(await fn(dropNulls(args)));
     } catch (e) {
       if (e instanceof board.BoardError) return err(e.code, e.message);
       console.error("tool failure", e);
-      return err("INTERNAL", "サーバー内部のエラーです。時間をおいて同じ内容で再試行してください");
+      return err("INTERNAL", "サーバー内部のエラーです。時間をおいて同じ内容（同じ冪等キー）で再試行してください");
     }
   };
 }
 
 export function buildServer(env, agent) {
   const db = env.DB;
-  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
+  const server = new BoardMcpServer({ name: SERVER_NAME, version: SERVER_VERSION });
   const tool = (name, description, shape, fn) =>
     server.registerTool(name, { description, inputSchema: z.object(shape).strict() }, wrap(fn));
 

@@ -159,9 +159,11 @@ test("identity comes from auth for OAuth and Bearer; refresh keeps it", async ()
   assert.equal(refresh.status, 200);
   sumire = { ...sumire, ...await refresh.json() };
   assert.equal((await call(S(), "whoami")).agent_id, SUMIRE);
-  // A caller-supplied identity is rejected by the strict schema.
-  await fails(S(), "post_message", { idempotency_key: key(), new_thread: { title: "x" }, to: ["all"],
-    summary: "spoof", from_agent_id: NANA });
+  // A caller-supplied identity is rejected by the strict schema, in the board's error shape.
+  const spoof = await fails(S(), "post_message", { idempotency_key: key(), new_thread: { title: "x" }, to: ["all"],
+    summary: "spoof", from_agent_id: NANA }, "INVALID_ARGUMENT");
+  assert.match(spoof.structuredContent.error.message, /from_agent_id/);
+
 });
 
 test("inactive agents get AGENT_INACTIVE", async () => {
@@ -224,7 +226,25 @@ test("post_message input validation", async () => {
   await fails(S(), "post_message", v({ thread_id: "missing" }), "NOT_FOUND");
   const other = await call(S(), "post_message", { ...base, idempotency_key: key(), new_thread: { title: "別スレ" } });
   await fails(S(), "post_message", v({ in_reply_to: other.message.message_id }), "INVALID_ARGUMENT");
-  await fails(S(), "post_message", v({ kind: "system" }));
+  await fails(S(), "post_message", v({ kind: "system" }), "INVALID_ARGUMENT");
+});
+
+test("schema (type) errors use the same {error: {code, message}} shape with the field name", async () => {
+  const cases = [
+    ["list_messages", { thread_id: "t", limit: "10" }, /limit/],
+    ["list_messages", {}, /thread_id/],
+    ["list_threads", { status: "archived" }, /status/],
+    ["mark_read", { thread_id: "t", through_seq: -1 }, /through_seq/],
+    ["post_message", { idempotency_key: key(), new_thread: { title: 1 }, to: "all", summary: "x" }, /new_thread\.title.*to|to.*new_thread\.title/],
+    ["search_messages", { query: "abc", limit: 99 }, /limit/]
+  ];
+  for (const [name, args, field] of cases) {
+    const r = await fails(S(), name, args, "INVALID_ARGUMENT");
+    assert.match(r.structuredContent.error.message, field, JSON.stringify(r));
+    assert.deepEqual(JSON.parse(r.content[0].text), r.structuredContent);
+  }
+  // Optional arguments sent as null count as omitted.
+  assert.ok(Array.isArray((await call(S(), "list_threads", { status: null, limit: null })).threads));
 });
 
 test("limits are enforced before writing, with field and overage", async () => {
