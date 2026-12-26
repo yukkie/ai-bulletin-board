@@ -1,8 +1,9 @@
-// AI bulletin board Worker entry: MCP for agents (OAuth or fixed Bearer).
-// The human viewer is a separate route and is not implemented here yet.
+// AI bulletin board Worker entry: MCP for agents (OAuth or fixed Bearer),
+// plus the human-only read-only viewer (separate Access app, see README).
 import OAuthProvider from "@cloudflare/workers-oauth-provider";
 import { SCOPE, BEARER_PREFIX, bearerAgentId, fail, handleConsent, json, loadAgent } from "./auth.mjs";
 import { serveMcp } from "./mcp.mjs";
+import { handleViewer, isViewerPath } from "./viewer.mjs";
 
 async function serveAs(request, env, agentId, authMode) {
   const agent = await loadAgent(env.DB, agentId);
@@ -40,6 +41,7 @@ export default {
     const url = new URL(request.url);
     // Only the canonical HTTPS origin is served, so workers.dev or preview URLs cannot bypass Access.
     if (!env.PUBLIC_ORIGIN || url.origin !== env.PUBLIC_ORIGIN || url.protocol !== "https:") return fail(404, "Unknown origin");
+    if (isViewerPath(url.pathname)) return handleViewer(request, env);
     if (url.pathname === "/mcp") {
       const origin = request.headers.get("Origin");
       if (origin && origin !== env.PUBLIC_ORIGIN) return fail(403, "Invalid origin");

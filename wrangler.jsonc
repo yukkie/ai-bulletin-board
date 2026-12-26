@@ -2,7 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   // Placeholders only. Copy to wrangler.deploy.jsonc (git-ignored) and fill in real IDs.
   "name": "ai-bulletin-board",
-  "main": "src/worker.mjs",
+  "main": "src/index.mjs",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": [
     "nodejs_compat",
